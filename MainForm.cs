@@ -5,63 +5,123 @@ namespace KeyboardLayoutSwitcher;
 
 internal sealed class MainForm : Form
 {
-    private readonly ListView _keyboardList = CreateListView();
-    private readonly ListView _layoutList = CreateListView();
-    private readonly Button _playButton = new() { Text = Localization.Get("play"), AutoSize = true };
-    private readonly Button _pauseButton = new() { Text = Localization.Get("pause"), AutoSize = true };
-    private readonly Button _saveMappingButton = new() { Text = Localization.Get("save"), AutoSize = true };
-    private readonly Button _updateMappingButton = new() { Text = Localization.Get("update"), AutoSize = true };
-    private readonly Button _deleteMappingButton = new() { Text = Localization.Get("delete"), AutoSize = true };
-    private readonly CheckBox _startWithWindowsCheck = new() { Text = Localization.Get("startup"), AutoSize = true };
-    private readonly CheckBox _startMinimizedCheck = new() { Text = Localization.Get("startMinimized"), AutoSize = true };
-    private readonly Label _monitoringStatusLabel = new() { AutoSize = true, Anchor = AnchorStyles.Left };
-    private readonly Label _statusLabel = new() { AutoSize = true, ForeColor = Color.DimGray };
-    private readonly Label _detectedKeyboardLabel = new() { AutoSize = false, Dock = DockStyle.Fill, AutoEllipsis = true, ForeColor = Color.DimGray };
-    private readonly TextBox _testTextBox = new()
-    {
-        Multiline = true,
-        AcceptsReturn = true,
-        ScrollBars = ScrollBars.Vertical,
-        Dock = DockStyle.Fill,
-        PlaceholderText = Localization.Get("testPlaceholder")
-    };
-    private readonly TextBox _logTextBox = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
+    private readonly TableLayoutPanel _root = new();
+    private readonly TableLayoutPanel _header = new();
+    private readonly StatusBadgeControl _monitoringStatusBadge = new();
+    private readonly FlowLayoutPanel _headerActions = new();
+    private readonly RefreshIconButton _refreshButton = new();
+    private readonly ThemeToggleButton _themeToggleButton = new();
+    private readonly FluentActionButton _toggleMonitoringButton = new();
+
+    private readonly RoundedCardPanel _detectCard = new();
+    private readonly TableLayoutPanel _detectLayout = new();
+    private readonly DeviceIconBox _detectIcon = new() { IsDetectIcon = true };
+    private readonly DetectWatermarkBox _detectWatermark = new();
+    private readonly TableLayoutPanel _detectTextPanel = new();
+    private readonly Label _detectTitleLabel = new();
+    private readonly Label _detectStatusLabel = new();
+    private readonly Panel _pendingDevicePanel = new();
+    private readonly FluentComboBox _pendingLayoutCombo = new();
+
+    private readonly TableLayoutPanel _configuredSection = new();
+    private readonly Label _configuredTitleLabel = new();
+    private readonly FluentScrollPanel _configuredListContainer = new();
+
+    private readonly FlowLayoutPanel _footer = new();
+    private readonly FluentToggleSwitch _startWithWindowsSwitch = new();
+    private readonly FluentToggleSwitch _startMinimizedSwitch = new();
+
+    private readonly ToolTip _toolTip = new();
+    private readonly ContextMenuStrip _themeContextMenu = new();
+    private readonly ToolStripMenuItem _themePopupSystemItem = new();
+    private readonly ToolStripMenuItem _themePopupLightItem = new();
+    private readonly ToolStripMenuItem _themePopupDarkItem = new();
+
     private readonly NotifyIcon _notifyIcon;
+    private readonly ContextMenuStrip _trayMenu = new();
     private readonly ToolStripMenuItem _trayPlayItem = new(Localization.Get("trayActivate"));
     private readonly ToolStripMenuItem _trayPauseItem = new(Localization.Get("trayPause"));
+    private readonly ToolStripMenuItem _trayThemeMenu = new(Localization.Get("themeMenu"));
+    private readonly ToolStripMenuItem _trayThemeSystemItem = new(Localization.Get("themeSystem"));
+    private readonly ToolStripMenuItem _trayThemeLightItem = new(Localization.Get("themeLight"));
+    private readonly ToolStripMenuItem _trayThemeDarkItem = new(Localization.Get("themeDark"));
     private readonly ToolStripMenuItem _trayStartupItem = new(Localization.Get("startup"));
     private readonly ToolStripMenuItem _trayStartMinimizedItem = new(Localization.Get("startMinimized"));
     private readonly Icon _applicationIcon;
     private readonly AppConfig _config;
+
+    private ThemePalette _palette = ThemePalette.Light;
     private IReadOnlyList<KeyboardDevice> _devices = Array.Empty<KeyboardDevice>();
+    private Dictionary<IntPtr, KeyboardDevice> _devicesByHandle = new();
+    private Dictionary<string, KeyboardDevice> _devicesByPath = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<KeyboardLayoutInfo> _layouts = Array.Empty<KeyboardLayoutInfo>();
+    private readonly Dictionary<string, ConfiguredRowControls> _rowControlsByPath = new(StringComparer.OrdinalIgnoreCase);
+
+    private KeyboardDevice? _pendingNewDevice;
     private string? _lastDetectedDevicePath;
-    private bool _loadingSelection;
+    private bool _suppressComboEvents;
+    private bool _uiDirty;
     private bool _exitRequested;
     private bool _startupVisibilityApplied;
+    private bool _userResizedWindow;
+    private bool _adjustingWindowSize;
+    private readonly IMessageFilter _wheelFilter;
+
+    private sealed record ConfiguredRowControls(
+        RoundedCardPanel Card,
+        TableLayoutPanel InnerTable,
+        DeviceIconBox IconBox,
+        FlowLayoutPanel TopLine,
+        Label NameLabel,
+        InlinePillBadge StatusBadge,
+        FluentComboBox LayoutCombo,
+        FlowLayoutPanel ActionsPanel,
+        CircularIconButton RenameButton);
+
+    private sealed class LayoutChoice(KeyboardLayoutInfo? layout, string displayText)
+    {
+        public KeyboardLayoutInfo? Layout { get; } = layout;
+        public override string ToString() => displayText;
+    }
 
     public MainForm()
     {
         Text = "Keyboard Layout Switcher";
-        Width = 1120;
-        Height = 760;
-        MinimumSize = new Size(860, 620);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Width = 760;
+        Height = 590;
+        MinimumSize = new Size(640, 380);
         StartPosition = FormStartPosition.CenterScreen;
+        Font = new Font("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
+        DoubleBuffered = true;
+
+        _wheelFilter = new ListWheelMessageFilter(this, _configuredListContainer);
+        Application.AddMessageFilter(_wheelFilter);
 
         _applicationIcon = LoadApplicationIcon();
         Icon = _applicationIcon;
         _config = ConfigStore.Load();
+        _palette = ThemePalette.Resolve(_config.Theme);
         _notifyIcon = CreateNotifyIcon();
 
+        BuildThemeContextMenu();
         BuildUi();
-        _keyboardList.SelectedIndexChanged += (_, _) => LoadSelectedKeyboardSettings();
-        _layoutList.SelectedIndexChanged += (_, _) => UpdateLayoutPreview();
-        _startWithWindowsCheck.Checked = StartupManager.IsEnabled(Application.ExecutablePath);
-        _startWithWindowsCheck.CheckedChanged += StartWithWindowsCheckChanged;
-        _startMinimizedCheck.Checked = _config.StartMinimized;
+
+        _startWithWindowsSwitch.Checked = StartupManager.IsEnabled(Application.ExecutablePath);
+        _startWithWindowsSwitch.CheckedChanged += StartWithWindowsSwitchChanged;
+        _startMinimizedSwitch.Checked = _config.StartMinimized;
         _trayStartMinimizedItem.Checked = _config.StartMinimized;
-        _startMinimizedCheck.CheckedChanged += (_, _) => SetStartMinimized(_startMinimizedCheck.Checked);
+        _startMinimizedSwitch.CheckedChanged += (_, _) => SetStartMinimized(_startMinimizedSwitch.Checked);
+
+        ApplyTheme();
         RefreshMonitoringUi();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        NativeMethods.ApplyWindowTitleBarTheme(Handle, _palette.IsDark, _palette.TitleBarBack, _palette.TitleBarText);
+        NativeMethods.ApplyControlScrollBarTheme(_configuredListContainer.Handle, _palette.IsDark);
     }
 
     protected override void SetVisibleCore(bool value)
@@ -78,6 +138,33 @@ internal sealed class MainForm : Form
         base.SetVisibleCore(value);
     }
 
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        UpdateDetectLabelWrapWidth();
+        _configuredListContainer.RefreshLayout();
+        AdjustWindowHeightForContent();
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (IsHandleCreated)
+        {
+            UpdateDetectLabelWrapWidth();
+        }
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible && _uiDirty)
+        {
+            _uiDirty = false;
+            RebuildConfiguredList();
+        }
+    }
+
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == NativeMethods.WM_INPUT)
@@ -92,8 +179,25 @@ internal sealed class MainForm : Form
         {
             BeginInvoke(RefreshDevices);
         }
+        else if (NativeMethods.WM_SHOWME != 0 && m.Msg == NativeMethods.WM_SHOWME)
+        {
+            ShowWindowFromTray();
+        }
+        else if (m.Msg == NativeMethods.WM_SETTINGCHANGE && _config.Theme == ThemeMode.System)
+        {
+            BeginInvoke(SyncSystemThemeIfNeeded);
+        }
 
         base.WndProc(ref m);
+    }
+
+    protected override void OnResizeEnd(EventArgs e)
+    {
+        base.OnResizeEnd(e);
+        if (!_adjustingWindowSize)
+        {
+            _userResizedWindow = true;
+        }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -105,129 +209,390 @@ internal sealed class MainForm : Form
             return;
         }
 
+        Application.RemoveMessageFilter(_wheelFilter);
+        _toolTip.Dispose();
+        _themeContextMenu.Dispose();
+        _trayMenu.Dispose();
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _applicationIcon.Dispose();
         base.OnFormClosing(e);
     }
 
+    private void BuildThemeContextMenu()
+    {
+        _themePopupSystemItem.Text = Localization.Get("themeSystem");
+        _themePopupLightItem.Text = Localization.Get("themeLight");
+        _themePopupDarkItem.Text = Localization.Get("themeDark");
+
+        _themePopupSystemItem.Click += (_, _) => SetThemeMode(ThemeMode.System);
+        _themePopupLightItem.Click += (_, _) => SetThemeMode(ThemeMode.Light);
+        _themePopupDarkItem.Click += (_, _) => SetThemeMode(ThemeMode.Dark);
+
+        _themeContextMenu.Items.AddRange(new ToolStripItem[]
+        {
+            _themePopupSystemItem,
+            _themePopupLightItem,
+            _themePopupDarkItem
+        });
+    }
+
     private void BuildUi()
     {
-        var instructions = new Label
+        _root.Dock = DockStyle.Fill;
+        _root.Padding = new Padding(22, 16, 22, 16);
+        _root.ColumnCount = 1;
+        _root.RowCount = 4;
+        _root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        // 1. Header bar
+        _header.Dock = DockStyle.Top;
+        _header.AutoSize = true;
+        _header.ColumnCount = 2;
+        _header.RowCount = 1;
+        _header.Margin = new Padding(0, 0, 0, 14);
+        _header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        _monitoringStatusBadge.Anchor = AnchorStyles.Left;
+        _monitoringStatusBadge.Margin = new Padding(0, 1, 0, 0);
+
+        _headerActions.AutoSize = true;
+        _headerActions.FlowDirection = FlowDirection.LeftToRight;
+        _headerActions.WrapContents = false;
+        _headerActions.Margin = new Padding(0);
+
+        _refreshButton.Margin = new Padding(0, 0, 8, 0);
+        _refreshButton.Click += (_, _) => RefreshAll();
+        _toolTip.SetToolTip(_refreshButton, Localization.Get("refreshTooltip"));
+
+        _themeToggleButton.Margin = new Padding(0, 0, 8, 0);
+        _themeToggleButton.Click += (_, _) => CycleThemeMode();
+        _themeToggleButton.MouseUp += (_, e) =>
         {
-            Text = Localization.Get("instructions"),
-            Dock = DockStyle.Top,
-            Height = 48,
-            Padding = new Padding(14, 12, 14, 4)
+            if (e.Button == MouseButtons.Right)
+            {
+                _themeContextMenu.Show(_themeToggleButton, new Point(0, _themeToggleButton.Height + 4));
+            }
         };
 
-        ConfigureKeyboardList();
-        ConfigureLayoutList();
-        var keyboardGroup = new GroupBox { Text = Localization.Get("keyboardsGroup"), Dock = DockStyle.Fill, Padding = new Padding(10) };
-        var layoutGroup = new GroupBox { Text = Localization.Get("layoutsGroup"), Dock = DockStyle.Fill, Padding = new Padding(10) };
-        keyboardGroup.Controls.Add(_keyboardList);
-        layoutGroup.Controls.Add(_layoutList);
+        _toggleMonitoringButton.Margin = new Padding(0);
+        _toggleMonitoringButton.Click += (_, _) => SetMonitoringEnabled(!_config.IsMonitoringEnabled);
 
-        var selector = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(14, 4, 14, 4),
-            ColumnCount = 2,
-            RowCount = 1
-        };
-        selector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        selector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        selector.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        selector.Controls.Add(keyboardGroup, 0, 0);
-        selector.Controls.Add(layoutGroup, 1, 0);
+        _headerActions.Controls.Add(_refreshButton);
+        _headerActions.Controls.Add(_themeToggleButton);
+        _headerActions.Controls.Add(_toggleMonitoringButton);
 
-        var refreshButton = new Button { Text = Localization.Get("refreshDevices"), AutoSize = true };
-        refreshButton.Click += (_, _) => RefreshDevices();
-        _playButton.Click += (_, _) => SetMonitoringEnabled(true);
-        _pauseButton.Click += (_, _) => SetMonitoringEnabled(false);
-        _saveMappingButton.Click += (_, _) => SaveNewMapping();
-        _updateMappingButton.Click += (_, _) => UpdateMapping();
-        _deleteMappingButton.Click += (_, _) => DeleteMapping();
+        _header.Controls.Add(_monitoringStatusBadge, 0, 0);
+        _header.Controls.Add(_headerActions, 1, 0);
 
-        var actionPanel = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 72,
-            Padding = new Padding(14, 6, 14, 0),
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true
-        };
-        actionPanel.Controls.Add(new Label { Text = Localization.Get("automaticSwitching"), AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 7, 3, 0) });
-        actionPanel.Controls.Add(_playButton);
-        actionPanel.Controls.Add(_pauseButton);
-        actionPanel.Controls.Add(_monitoringStatusLabel);
-        actionPanel.Controls.Add(new Label { Text = Localization.Get("mapping"), AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(14, 7, 3, 0) });
-        actionPanel.Controls.Add(_saveMappingButton);
-        actionPanel.Controls.Add(_updateMappingButton);
-        actionPanel.Controls.Add(_deleteMappingButton);
-        actionPanel.Controls.Add(refreshButton);
-        actionPanel.Controls.Add(_startWithWindowsCheck);
-        actionPanel.Controls.Add(_startMinimizedCheck);
-        actionPanel.Controls.Add(_statusLabel);
+        // 2. Detection card
+        _detectCard.Dock = DockStyle.Top;
+        _detectCard.AutoSize = true;
+        _detectCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _detectCard.Padding = new Padding(16, 14, 16, 14);
+        _detectCard.Margin = new Padding(0, 0, 0, 16);
+        _detectCard.CornerRadius = 10f;
 
-        var testGroup = new GroupBox { Text = Localization.Get("testGroup"), Dock = DockStyle.Fill, Padding = new Padding(10) };
-        var testLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        testLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
-        testLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        _detectedKeyboardLabel.Text = Localization.Get("detectedHint");
-        testLayout.Controls.Add(_detectedKeyboardLabel, 0, 0);
-        testLayout.Controls.Add(_testTextBox, 0, 1);
-        testGroup.Controls.Add(testLayout);
+        _detectLayout.Dock = DockStyle.Top;
+        _detectLayout.AutoSize = true;
+        _detectLayout.ColumnCount = 3;
+        _detectLayout.RowCount = 1;
+        _detectLayout.Margin = new Padding(0);
+        _detectLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _detectLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _detectLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        var activityGroup = new GroupBox { Text = Localization.Get("activity"), Dock = DockStyle.Fill, Padding = new Padding(10) };
-        activityGroup.Controls.Add(_logTextBox);
+        _detectIcon.Size = new Size(LogicalToDeviceUnits(34), LogicalToDeviceUnits(34));
+        _detectIcon.Anchor = AnchorStyles.Left;
+        _detectIcon.Margin = new Padding(2, 2, 14, 0);
 
-        var content = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(0, 0, 0, 10),
-            ColumnCount = 1,
-            RowCount = 3
-        };
-        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        content.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
-        content.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
-        content.Controls.Add(selector, 0, 0);
-        content.Controls.Add(testGroup, 0, 1);
-        content.Controls.Add(activityGroup, 0, 2);
+        _detectWatermark.Size = new Size(LogicalToDeviceUnits(74), LogicalToDeviceUnits(50));
+        _detectWatermark.Anchor = AnchorStyles.Right;
+        _detectWatermark.Margin = new Padding(12, 0, 2, 0);
 
-        Controls.Add(content);
-        Controls.Add(actionPanel);
-        Controls.Add(instructions);
+        _detectTextPanel.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        _detectTextPanel.AutoSize = true;
+        _detectTextPanel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _detectTextPanel.ColumnCount = 1;
+        _detectTextPanel.RowCount = 3;
+        _detectTextPanel.Margin = new Padding(0);
+        _detectTextPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+        _detectTitleLabel.Text = Localization.Get("detectTitle");
+        _detectTitleLabel.Font = new Font(Font.FontFamily, 10f, FontStyle.Bold);
+        _detectTitleLabel.AutoSize = true;
+        _detectTitleLabel.Margin = new Padding(0, 0, 0, 3);
+
+        _detectStatusLabel.Text = Localization.Get("detectPrompt");
+        _detectStatusLabel.AutoSize = true;
+        _detectStatusLabel.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        _detectStatusLabel.Margin = new Padding(0, 1, 0, 0);
+
+        _pendingDevicePanel.Dock = DockStyle.Top;
+        _pendingDevicePanel.AutoSize = true;
+        _pendingDevicePanel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _pendingDevicePanel.Visible = false;
+        _pendingDevicePanel.Padding = new Padding(0, 10, 0, 0);
+
+        _pendingLayoutCombo.Dock = DockStyle.Top;
+        _pendingLayoutCombo.SelectedIndexChanged += PendingLayoutComboSelectedIndexChanged;
+        _pendingDevicePanel.Controls.Add(_pendingLayoutCombo);
+
+        _detectTextPanel.Controls.Add(_detectTitleLabel, 0, 0);
+        _detectTextPanel.Controls.Add(_detectStatusLabel, 0, 1);
+        _detectTextPanel.Controls.Add(_pendingDevicePanel, 0, 2);
+
+        _detectLayout.Controls.Add(_detectIcon, 0, 0);
+        _detectLayout.Controls.Add(_detectTextPanel, 1, 0);
+        _detectLayout.Controls.Add(_detectWatermark, 2, 0);
+        _detectCard.Controls.Add(_detectLayout);
+
+        // 3. Configured keyboards section
+        _configuredSection.Dock = DockStyle.Fill;
+        _configuredSection.ColumnCount = 1;
+        _configuredSection.RowCount = 2;
+        _configuredSection.Margin = new Padding(0, 0, 0, 12);
+        _configuredSection.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _configuredSection.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _configuredSection.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        _configuredTitleLabel.Text = Localization.Get("configuredKeyboards");
+        _configuredTitleLabel.Font = new Font(Font.FontFamily, 10f, FontStyle.Bold);
+        _configuredTitleLabel.AutoSize = true;
+        _configuredTitleLabel.Margin = new Padding(2, 0, 0, 10);
+
+        _configuredListContainer.Dock = DockStyle.Fill;
+
+        _configuredSection.Controls.Add(_configuredTitleLabel, 0, 0);
+        _configuredSection.Controls.Add(_configuredListContainer, 0, 1);
+
+        // 4. Footer bar
+        _footer.Dock = DockStyle.Fill;
+        _footer.AutoSize = true;
+        _footer.FlowDirection = FlowDirection.LeftToRight;
+        _footer.WrapContents = true;
+        _footer.Margin = new Padding(0, 4, 0, 0);
+
+        _startWithWindowsSwitch.Text = Localization.Get("startup");
+        _startWithWindowsSwitch.Margin = new Padding(2, 2, 24, 0);
+        _startMinimizedSwitch.Text = Localization.Get("startMinimized");
+        _startMinimizedSwitch.Margin = new Padding(0, 2, 0, 0);
+
+        _footer.Controls.Add(_startWithWindowsSwitch);
+        _footer.Controls.Add(_startMinimizedSwitch);
+
+        _root.Controls.Add(_header, 0, 0);
+        _root.Controls.Add(_detectCard, 0, 1);
+        _root.Controls.Add(_configuredSection, 0, 2);
+        _root.Controls.Add(_footer, 0, 3);
+
+        Controls.Add(_root);
     }
 
-    private static ListView CreateListView()
+    private void CycleThemeMode()
     {
-        return new ListView
+        var next = _config.Theme switch
         {
-            Dock = DockStyle.Fill,
-            View = View.Details,
-            FullRowSelect = true,
-            HideSelection = false,
-            MultiSelect = false,
-            GridLines = true
+            ThemeMode.System => ThemeMode.Light,
+            ThemeMode.Light => ThemeMode.Dark,
+            _ => ThemeMode.System
         };
+        SetThemeMode(next);
     }
 
-    private void ConfigureKeyboardList()
+    private void SetThemeMode(ThemeMode mode)
     {
-        _keyboardList.Columns.Add(Localization.Get("keyboardColumn"), 270);
-        _keyboardList.Columns.Add(Localization.Get("deviceIdColumn"), 370);
-        _keyboardList.Columns.Add(Localization.Get("assignmentColumn"), 135);
-        _keyboardList.Columns.Add(Localization.Get("detectionColumn"), 105);
+        if (_config.Theme == mode)
+        {
+            return;
+        }
+
+        _config.Theme = mode;
+        ConfigStore.Save(_config);
+        ApplyTheme();
     }
 
-    private void ConfigureLayoutList()
+    private void SyncSystemThemeIfNeeded()
     {
-        _layoutList.Columns.Add(Localization.Get("layoutColumn"), 300);
-        _layoutList.Columns.Add(Localization.Get("idColumn"), 95);
-        _layoutList.Columns.Add(Localization.Get("mappedColumn"), 80);
+        if (_config.Theme != ThemeMode.System)
+        {
+            return;
+        }
+
+        var resolved = ThemePalette.Resolve(ThemeMode.System);
+        if (resolved.IsDark != _palette.IsDark)
+        {
+            ApplyTheme();
+        }
+    }
+
+    private void ApplyTheme()
+    {
+        _palette = ThemePalette.Resolve(_config.Theme);
+
+        if (IsHandleCreated)
+        {
+            NativeMethods.ApplyWindowTitleBarTheme(Handle, _palette.IsDark, _palette.TitleBarBack, _palette.TitleBarText);
+            NativeMethods.ApplyControlScrollBarTheme(_configuredListContainer.Handle, _palette.IsDark);
+        }
+
+        SuspendLayout();
+
+        BackColor = _palette.WindowBack;
+        ForeColor = _palette.TextPrimary;
+        _root.BackColor = _palette.WindowBack;
+        _header.BackColor = _palette.WindowBack;
+        _headerActions.BackColor = _palette.WindowBack;
+        _configuredSection.BackColor = _palette.WindowBack;
+        _configuredListContainer.ApplyTheme(_palette);
+        _footer.BackColor = _palette.WindowBack;
+
+        // Detect card
+        _detectCard.FillColor = _palette.DetectCardBack;
+        _detectCard.BorderColor = _palette.DetectCardBorder;
+        _detectCard.DashedBorder = _palette.DetectCardDashed;
+        _detectCard.BackColor = _palette.DetectCardBack;
+        _detectLayout.BackColor = _palette.DetectCardBack;
+        _detectTextPanel.BackColor = _palette.DetectCardBack;
+        _pendingDevicePanel.BackColor = _palette.DetectCardBack;
+
+        _detectIcon.Visible = !_palette.DetectIconOnRight;
+        _detectIcon.BackColor = _palette.DetectCardBack;
+        _detectIcon.ApplyTheme(_palette);
+
+        _detectWatermark.Visible = _palette.DetectIconOnRight;
+        _detectWatermark.ApplyTheme(_palette);
+
+        _detectTitleLabel.ForeColor = _palette.TextPrimary;
+        _detectTitleLabel.BackColor = _palette.DetectCardBack;
+        _detectStatusLabel.BackColor = _palette.DetectCardBack;
+        RefreshDetectStatusColor();
+        _pendingLayoutCombo.ApplyTheme(_palette);
+        _detectCard.Invalidate();
+
+        // Section & footer
+        _configuredTitleLabel.ForeColor = _palette.TextPrimary;
+        _startWithWindowsSwitch.ApplyTheme(_palette);
+        _startMinimizedSwitch.ApplyTheme(_palette);
+
+        // Theme toggle & refresh buttons
+        _refreshButton.ApplyTheme(_palette);
+        _themeToggleButton.UpdateState(_config.Theme, _palette);
+        var themeLabel = _config.Theme switch
+        {
+            ThemeMode.Light => Localization.Get("themeLight"),
+            ThemeMode.Dark => Localization.Get("themeDark"),
+            _ => Localization.Get("themeSystem")
+        };
+        _toolTip.SetToolTip(_themeToggleButton, Localization.Format("themeTooltip", themeLabel));
+
+        // Sync checkmarks in both menus
+        _themePopupSystemItem.Checked = _config.Theme == ThemeMode.System;
+        _themePopupLightItem.Checked = _config.Theme == ThemeMode.Light;
+        _themePopupDarkItem.Checked = _config.Theme == ThemeMode.Dark;
+        _trayThemeSystemItem.Checked = _config.Theme == ThemeMode.System;
+        _trayThemeLightItem.Checked = _config.Theme == ThemeMode.Light;
+        _trayThemeDarkItem.Checked = _config.Theme == ThemeMode.Dark;
+
+        var menuRenderer = new ThemedMenuRenderer(_palette);
+        _themeContextMenu.Renderer = menuRenderer;
+        _trayMenu.Renderer = menuRenderer;
+
+        RefreshMonitoringUi();
+
+        // Update existing configured rows or empty label
+        if (_rowControlsByPath.Count > 0)
+        {
+            foreach (Control child in _configuredListContainer.Content.Controls)
+            {
+                if (child is Panel spacer && child is not RoundedCardPanel)
+                {
+                    spacer.BackColor = _palette.WindowBack;
+                }
+            }
+
+            foreach (var (devicePath, controls) in _rowControlsByPath)
+            {
+                var isConnected = _devicesByPath.ContainsKey(devicePath);
+                controls.NameLabel.ForeColor = isConnected ? _palette.TextPrimary : _palette.TextMuted;
+                controls.IconBox.ApplyTheme(_palette);
+                controls.LayoutCombo.ApplyTheme(_palette);
+                controls.RenameButton.ApplyTheme(_palette);
+            }
+
+            UpdateRowActiveHighlights();
+        }
+        else
+        {
+            foreach (Control child in _configuredListContainer.Content.Controls)
+            {
+                if (child is Label emptyLabel)
+                {
+                    emptyLabel.ForeColor = _palette.TextMuted;
+                    emptyLabel.BackColor = _palette.WindowBack;
+                }
+            }
+        }
+
+        _configuredListContainer.RefreshLayout();
+
+        ResumeLayout(true);
+        UpdateDetectLabelWrapWidth();
+        Invalidate(true);
+    }
+
+    private void UpdateDetectLabelWrapWidth()
+    {
+        var iconSpace = _detectIcon.Visible
+            ? _detectIcon.Width + _detectIcon.Margin.Horizontal
+            : _detectWatermark.Visible
+                ? _detectWatermark.Width + _detectWatermark.Margin.Horizontal
+                : 0;
+        var available = ClientSize.Width
+            - _root.Padding.Horizontal
+            - _detectCard.Padding.Horizontal
+            - iconSpace
+            - LogicalToDeviceUnits(12);
+
+        if (available > 120)
+        {
+            _detectStatusLabel.MaximumSize = new Size(available, 0);
+        }
+    }
+
+    private void RefreshAll()
+    {
+        try
+        {
+            _layouts = NativeMethods.EnumerateInstalledLayouts();
+            PopulatePendingLayoutCombo();
+            RefreshDevices();
+        }
+        catch
+        {
+            // Ignore transient enumeration errors on manual refresh.
+        }
+    }
+
+    private void RefreshDetectStatusColor()
+    {
+        if (_pendingNewDevice is not null)
+        {
+            _detectStatusLabel.ForeColor = _palette.AccentBlue;
+        }
+        else if (_lastDetectedDevicePath is not null && _config.Mappings.ContainsKey(_lastDetectedDevicePath))
+        {
+            _detectStatusLabel.ForeColor = _palette.BadgeConnectedText;
+        }
+        else
+        {
+            _detectStatusLabel.ForeColor = _palette.TextSecondary;
+        }
     }
 
     private void InitializeInputMonitoring()
@@ -236,13 +601,11 @@ internal sealed class MainForm : Form
         {
             NativeMethods.RegisterKeyboardInput(Handle);
             _layouts = NativeMethods.EnumerateInstalledLayouts();
+            PopulatePendingLayoutCombo();
             RefreshDevices();
-            Log(Localization.Format("monitoringStarted", _config.IsMonitoringEnabled ? Localization.Get("active").TrimStart('●', ' ') : Localization.Get("paused").TrimStart('●', ' ')));
-            Log(Localization.Format("installedLayouts", _layouts.Count, ConfigStore.ConfigPath));
         }
         catch (Exception exception)
         {
-            Log(Localization.Format("monitoringError", exception.Message));
             MessageBox.Show(this, exception.Message, Localization.Get("startupErrorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
@@ -251,322 +614,598 @@ internal sealed class MainForm : Form
     {
         try
         {
-            var previouslySelectedPath = SelectedKeyboard?.DevicePath;
             _devices = NativeMethods.EnumerateKeyboards();
-            RebuildKeyboardList(previouslySelectedPath);
-            Log(Localization.Format("devicesDetected", _devices.Count));
-        }
-        catch (Exception exception)
-        {
-            Log(Localization.Format("deviceError", exception.Message));
-        }
-    }
+            _devicesByHandle = _devices.ToDictionary(d => d.Handle);
+            _devicesByPath = _devices.ToDictionary(d => d.DevicePath, StringComparer.OrdinalIgnoreCase);
 
-    private void RebuildKeyboardList(string? preferredDevicePath)
-    {
-        _loadingSelection = true;
-        _keyboardList.BeginUpdate();
-        _keyboardList.Items.Clear();
-        foreach (var device in _devices)
-        {
-            var item = new ListViewItem(device.DisplayName) { Tag = device };
-            item.SubItems.Add(device.Detail);
-            item.SubItems.Add(GetAssignmentSummary(device));
-            item.SubItems.Add(device.DevicePath.Equals(_lastDetectedDevicePath, StringComparison.OrdinalIgnoreCase) ? Localization.Get("typingNow") : "");
-            _keyboardList.Items.Add(item);
-        }
-        _keyboardList.EndUpdate();
-        _loadingSelection = false;
-
-        var itemToSelect = _keyboardList.Items
-            .Cast<ListViewItem>()
-            .FirstOrDefault(item => (item.Tag as KeyboardDevice)?.DevicePath.Equals(preferredDevicePath, StringComparison.OrdinalIgnoreCase) == true)
-            ?? _keyboardList.Items.Cast<ListViewItem>().FirstOrDefault();
-        if (itemToSelect is not null)
-        {
-            itemToSelect.Selected = true;
-            itemToSelect.Focused = true;
-            itemToSelect.EnsureVisible();
-        }
-        else
-        {
-            RebuildLayoutList(null);
-        }
-    }
-
-    private void LoadSelectedKeyboardSettings()
-    {
-        if (_loadingSelection)
-        {
-            return;
-        }
-
-        var keyboard = SelectedKeyboard;
-        _loadingSelection = true;
-        RebuildLayoutList(keyboard);
-        _loadingSelection = false;
-
-        _statusLabel.Text = keyboard is null
-            ? Localization.Get("selectKeyboardLayout")
-            : GetAssignmentStatus(keyboard);
-        UpdateMappingActionAvailability();
-    }
-
-    private void RebuildLayoutList(KeyboardDevice? keyboard)
-    {
-        _layoutList.BeginUpdate();
-        _layoutList.Items.Clear();
-        var mappedLayout = keyboard is null ? null : FindMappedLayout(keyboard);
-
-        foreach (var layout in _layouts)
-        {
-            var isMapped = layout.Id.Equals(mappedLayout?.Id, StringComparison.OrdinalIgnoreCase);
-            var item = new ListViewItem(layout.DisplayName) { Tag = layout };
-            item.SubItems.Add(layout.Id);
-            item.SubItems.Add(isMapped ? "✓" : "");
-            _layoutList.Items.Add(item);
-            if (isMapped)
+            var updatedNames = false;
+            foreach (var (devicePath, mapping) in _config.Mappings)
             {
-                item.Selected = true;
-                item.Focused = true;
+                if (_devicesByPath.TryGetValue(devicePath, out var connected) &&
+                    !string.Equals(mapping.LastKnownName, connected.DisplayName, StringComparison.Ordinal))
+                {
+                    mapping.LastKnownName = connected.DisplayName;
+                    updatedNames = true;
+                }
+            }
+
+            if (updatedNames)
+            {
+                ConfigStore.Save(_config);
+            }
+
+            if (Visible)
+            {
+                RebuildConfiguredList();
+            }
+            else
+            {
+                _uiDirty = true;
             }
         }
-
-        _layoutList.EndUpdate();
-    }
-
-    private void SaveNewMapping()
-    {
-        if (!TryGetSelectedMappingValues(out var keyboard, out var layout))
+        catch
         {
-            return;
+            // Device enumeration errors during hot-plug should not crash the tray utility.
         }
-
-        if (_config.Mappings.ContainsKey(keyboard.DevicePath))
-        {
-            MessageBox.Show(this, Localization.Get("mappingExists"), Localization.Get("mappingExistsTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        PersistMapping(keyboard, layout, Localization.Get("savedAction"));
-    }
-
-    private void UpdateMapping()
-    {
-        if (!TryGetSelectedMappingValues(out var keyboard, out var layout))
-        {
-            return;
-        }
-
-        if (!_config.Mappings.ContainsKey(keyboard.DevicePath))
-        {
-            MessageBox.Show(this, Localization.Get("mappingMissing"), Localization.Get("mappingMissingTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        PersistMapping(keyboard, layout, Localization.Get("updatedAction"));
-    }
-
-    private void DeleteMapping()
-    {
-        if (SelectedKeyboard is not { } keyboard || !_config.Mappings.ContainsKey(keyboard.DevicePath))
-        {
-            return;
-        }
-
-        var confirmation = MessageBox.Show(
-            this,
-            Localization.Format("deleteConfirmation", keyboard.DisplayName),
-            Localization.Get("deleteMappingTitle"),
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Question);
-        if (confirmation != DialogResult.Yes)
-        {
-            return;
-        }
-
-        _config.Mappings.Remove(keyboard.DevicePath);
-        ConfigStore.Save(_config);
-        RebuildKeyboardList(keyboard.DevicePath);
-        _statusLabel.Text = Localization.Get("mappingDeleted");
-        Log(Localization.Format("mappingDeletedLog", keyboard.DisplayName));
-    }
-
-    private bool TryGetSelectedMappingValues(out KeyboardDevice keyboard, out KeyboardLayoutInfo layout)
-    {
-        keyboard = SelectedKeyboard!;
-        layout = SelectedLayout!;
-        if (keyboard is not null && layout is not null)
-        {
-            return true;
-        }
-
-        MessageBox.Show(this, Localization.Get("selectKeyboardLayout"), Localization.Get("incompleteMappingTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-        return false;
-    }
-
-    private void PersistMapping(KeyboardDevice keyboard, KeyboardLayoutInfo layout, string action)
-    {
-        _config.Mappings[keyboard.DevicePath] = new DeviceMapping
-        {
-            LayoutId = layout.Id
-        };
-        ConfigStore.Save(_config);
-        RebuildKeyboardList(keyboard.DevicePath);
-        _statusLabel.Text = GetAssignmentStatus(keyboard);
-        Log(Localization.Format("mappingSaved", action, keyboard.DisplayName, layout.DisplayName));
     }
 
     private void HandleKeyDown(IntPtr deviceHandle)
     {
-        var device = _devices.FirstOrDefault(item => item.Handle == deviceHandle);
-        if (device is null)
+        if (!_devicesByHandle.TryGetValue(deviceHandle, out var device))
         {
             return;
         }
 
-        MarkDetectedKeyboard(device);
-        if (!_config.IsMonitoringEnabled || !_config.Mappings.TryGetValue(device.DevicePath, out var mapping))
-        {
-            return;
-        }
-
-        var layout = FindLayout(mapping.LayoutId);
-        if (layout is null)
-        {
-            Log(Localization.Format("layoutMissing", device.DisplayName, mapping.LayoutId));
-            return;
-        }
-
-        if (NativeMethods.IsForegroundKeyboardLayout(layout.Id))
-        {
-            return;
-        }
-
-        if (NativeMethods.SetForegroundKeyboardLayout(layout.Id))
-        {
-            Log(Localization.Format("layoutRequested", device.DisplayName, layout.DisplayName));
-        }
-    }
-
-    private void MarkDetectedKeyboard(KeyboardDevice device)
-    {
-        var changedDevice = !device.DevicePath.Equals(_lastDetectedDevicePath, StringComparison.OrdinalIgnoreCase);
+        var isSameDevice = device.DevicePath.Equals(_lastDetectedDevicePath, StringComparison.OrdinalIgnoreCase);
         _lastDetectedDevicePath = device.DevicePath;
-        var testBoxHadFocus = _testTextBox.Focused;
 
-        foreach (ListViewItem item in _keyboardList.Items)
+        if (_config.IsMonitoringEnabled && _config.Mappings.TryGetValue(device.DevicePath, out var mapping))
         {
-            var itemDevice = item.Tag as KeyboardDevice;
-            var isDetected = itemDevice?.DevicePath.Equals(device.DevicePath, StringComparison.OrdinalIgnoreCase) == true;
-            item.SubItems[3].Text = isDetected ? Localization.Get("typingNow") : "";
-            if (isDetected)
+            var layout = FindLayout(mapping.LayoutId);
+            if (layout is not null)
             {
-                item.Selected = true;
-                item.Focused = true;
-                item.EnsureVisible();
+                NativeMethods.SwitchForegroundKeyboardLayoutIfNeeded(layout);
             }
         }
 
-        _detectedKeyboardLabel.Text = Localization.Format("detected", device.DisplayName, device.Detail);
-        if (changedDevice)
+        // Never touch UI controls while minimized/hidden in the tray.
+        if (Visible && WindowState != FormWindowState.Minimized && !isSameDevice)
         {
-            Log(Localization.Format("keyboardDetected", device.DisplayName, device.Detail));
-        }
-
-        if (testBoxHadFocus && !_testTextBox.Focused)
-        {
-            BeginInvoke(() => _testTextBox.Focus());
+            UpdateDetectedKeyboardUi(device);
         }
     }
 
-    private KeyboardLayoutInfo? FindMappedLayout(KeyboardDevice keyboard)
+    private void UpdateDetectedKeyboardUi(KeyboardDevice device)
     {
-        return _config.Mappings.TryGetValue(keyboard.DevicePath, out var mapping)
-            ? FindLayout(mapping.LayoutId)
-            : null;
+        if (_config.Mappings.ContainsKey(device.DevicePath))
+        {
+            if (!_pendingLayoutCombo.DroppedDown)
+            {
+                _pendingNewDevice = null;
+                _pendingDevicePanel.Visible = false;
+                var displayName = ResolveMappingDisplayName(device.DevicePath, _config.Mappings[device.DevicePath], device);
+                _detectStatusLabel.Text = Localization.Format("detectDetectedConfigured", displayName);
+                _detectStatusLabel.ForeColor = _palette.BadgeConnectedText;
+                AdjustWindowHeightForContent();
+            }
+        }
+        else if (!_pendingLayoutCombo.DroppedDown)
+        {
+            _pendingNewDevice = device;
+            _detectStatusLabel.Text = Localization.Format("detectDetectedNew", device.DisplayName);
+            _detectStatusLabel.ForeColor = _palette.AccentBlue;
+            _suppressComboEvents = true;
+            if (_pendingLayoutCombo.Items.Count > 0)
+            {
+                _pendingLayoutCombo.SelectedIndex = 0;
+            }
+            _suppressComboEvents = false;
+            _pendingDevicePanel.Visible = true;
+            AdjustWindowHeightForContent();
+        }
+
+        UpdateRowActiveHighlights();
+    }
+
+    private void PopulatePendingLayoutCombo()
+    {
+        _suppressComboEvents = true;
+        _pendingLayoutCombo.Items.Clear();
+        _pendingLayoutCombo.Items.Add(new LayoutChoice(null, Localization.Get("chooseLayoutPlaceholder")));
+        foreach (var layout in _layouts)
+        {
+            _pendingLayoutCombo.Items.Add(new LayoutChoice(layout, layout.DisplayName));
+        }
+        _pendingLayoutCombo.SelectedIndex = 0;
+        _suppressComboEvents = false;
+    }
+
+    private void PendingLayoutComboSelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if (_suppressComboEvents || _pendingNewDevice is null)
+        {
+            return;
+        }
+
+        if (_pendingLayoutCombo.SelectedItem is not LayoutChoice { Layout: { } layout })
+        {
+            return;
+        }
+
+        var device = _pendingNewDevice;
+        _config.Mappings[device.DevicePath] = new DeviceMapping
+        {
+            LayoutId = layout.Id,
+            LastKnownName = device.DisplayName
+        };
+        ConfigStore.Save(_config);
+
+        _pendingNewDevice = null;
+        _pendingDevicePanel.Visible = false;
+        _detectStatusLabel.Text = Localization.Format("detectDetectedConfigured", device.DisplayName);
+        _detectStatusLabel.ForeColor = _palette.BadgeConnectedText;
+
+        RebuildConfiguredList();
+    }
+
+    private void RebuildConfiguredList()
+    {
+        var listContent = _configuredListContainer.Content;
+        listContent.SuspendLayout();
+        listContent.Controls.Clear();
+        _rowControlsByPath.Clear();
+
+        var orderedEntries = _config.Mappings
+            .Where(entry => _devicesByPath.ContainsKey(entry.Key))
+            .OrderBy(entry => ResolveMappingDisplayName(entry.Key, entry.Value, _devicesByPath.GetValueOrDefault(entry.Key)), StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+
+        if (orderedEntries.Count == 0)
+        {
+            var emptyLabel = new Label
+            {
+                Text = Localization.Get("emptyState"),
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = _palette.TextMuted,
+                BackColor = _palette.WindowBack
+            };
+            listContent.Controls.Add(emptyLabel);
+            listContent.ResumeLayout();
+            _configuredListContainer.RefreshLayout(resetScroll: true);
+            AdjustWindowHeightForContent();
+            return;
+        }
+
+        // DockStyle.Top stacks controls in reverse insertion order.
+        for (var i = orderedEntries.Count - 1; i >= 0; i--)
+        {
+            if (i < orderedEntries.Count - 1)
+            {
+                listContent.Controls.Add(new Panel
+                {
+                    Dock = DockStyle.Top,
+                    Height = LogicalToDeviceUnits(10),
+                    BackColor = _palette.WindowBack
+                });
+            }
+
+            var (devicePath, mapping) = orderedEntries[i];
+            var rowCard = CreateConfiguredRow(devicePath, mapping);
+            listContent.Controls.Add(rowCard);
+        }
+
+        listContent.ResumeLayout(true);
+        UpdateRowActiveHighlights();
+        _configuredListContainer.RefreshLayout();
+        AdjustWindowHeightForContent();
+    }
+
+    private void AdjustWindowHeightForContent()
+    {
+        if (_userResizedWindow || WindowState != FormWindowState.Normal || !IsHandleCreated)
+        {
+            return;
+        }
+
+        var listContentHeight = _rowControlsByPath.Count == 0
+            ? LogicalToDeviceUnits(96)
+            : _configuredListContainer.ContentHeight + LogicalToDeviceUnits(4);
+
+        var chromeHeight =
+            _root.Padding.Vertical +
+            _header.Height + _header.Margin.Vertical +
+            _detectCard.Height + _detectCard.Margin.Vertical +
+            _configuredTitleLabel.Height + _configuredTitleLabel.Margin.Vertical +
+            _configuredSection.Margin.Vertical +
+            _footer.Height + _footer.Margin.Vertical;
+
+        var workingArea = Screen.FromControl(this).WorkingArea;
+        var maxWindowHeight = Math.Min(LogicalToDeviceUnits(740), (int)(workingArea.Height * 0.82));
+        var nonClientHeight = Height - ClientSize.Height;
+        var desiredWindowHeight = Math.Clamp(
+            chromeHeight + listContentHeight + nonClientHeight,
+            MinimumSize.Height,
+            Math.Max(MinimumSize.Height, maxWindowHeight));
+
+        if (Math.Abs(Height - desiredWindowHeight) <= 2)
+        {
+            return;
+        }
+
+        _adjustingWindowSize = true;
+        try
+        {
+            Height = desiredWindowHeight;
+        }
+        finally
+        {
+            _adjustingWindowSize = false;
+        }
+
+        _configuredListContainer.RefreshLayout();
+    }
+
+    private Control CreateConfiguredRow(string devicePath, DeviceMapping mapping)
+    {
+        var connectedDevice = _devicesByPath.GetValueOrDefault(devicePath);
+        var displayName = ResolveMappingDisplayName(devicePath, mapping, connectedDevice);
+        var kind = connectedDevice?.Kind ?? NativeMethods.InferKeyboardKind(devicePath);
+
+        var card = new RoundedCardPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            CornerRadius = 10f,
+            FillColor = _palette.CardBack,
+            BorderColor = _palette.CardBorder,
+            BackColor = _palette.CardBack,
+            Padding = new Padding(16, 11, 14, 12),
+            Margin = new Padding(0)
+        };
+
+        var inner = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 3,
+            RowCount = 2,
+            BackColor = _palette.CardBack,
+            Margin = new Padding(0)
+        };
+        inner.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        inner.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var iconBox = new DeviceIconBox
+        {
+            Kind = kind,
+            Size = new Size(LogicalToDeviceUnits(34), LogicalToDeviceUnits(34)),
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0, 0, 14, 0),
+            BackColor = _palette.CardBack
+        };
+        iconBox.ApplyTheme(_palette);
+
+        var topLine = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Dock = DockStyle.Fill,
+            BackColor = _palette.CardBack,
+            Margin = new Padding(0, 0, 10, 6)
+        };
+
+        var nameLabel = new Label
+        {
+            Text = displayName,
+            Font = new Font(Font.FontFamily, 10f, FontStyle.Bold),
+            AutoSize = true,
+            ForeColor = connectedDevice is not null ? _palette.TextPrimary : _palette.TextMuted,
+            Margin = new Padding(0, 2, 10, 0)
+        };
+
+        var statusBadge = new InlinePillBadge
+        {
+            Margin = new Padding(0, 1, 0, 0)
+        };
+
+        var detailTooltip = connectedDevice?.Detail ?? devicePath;
+        _toolTip.SetToolTip(nameLabel, detailTooltip);
+        _toolTip.SetToolTip(statusBadge, detailTooltip);
+
+        topLine.Controls.Add(nameLabel);
+        topLine.Controls.Add(statusBadge);
+
+        var layoutCombo = new FluentComboBox
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 14, 0)
+        };
+        layoutCombo.ApplyTheme(_palette);
+
+        var mappedLayout = FindLayout(mapping.LayoutId);
+        var selectedIndex = -1;
+        for (var i = 0; i < _layouts.Count; i++)
+        {
+            var layout = _layouts[i];
+            layoutCombo.Items.Add(new LayoutChoice(layout, layout.DisplayName));
+            if (mappedLayout is not null && layout.Id.Equals(mappedLayout.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedIndex = i;
+            }
+        }
+
+        if (selectedIndex < 0)
+        {
+            layoutCombo.Items.Insert(0, new LayoutChoice(null, Localization.Format("layoutMissingOption", mapping.LayoutId)));
+            selectedIndex = 0;
+        }
+
+        layoutCombo.SelectedIndex = selectedIndex;
+        layoutCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (layoutCombo.SelectedItem is LayoutChoice { Layout: { } chosenLayout } &&
+                _config.Mappings.TryGetValue(devicePath, out var currentMapping) &&
+                !currentMapping.LayoutId.Equals(chosenLayout.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                currentMapping.LayoutId = chosenLayout.Id;
+                ConfigStore.Save(_config);
+            }
+        };
+
+        var actionsPanel = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Anchor = AnchorStyles.None,
+            BackColor = _palette.CardBack,
+            Margin = new Padding(4, 0, 0, 0)
+        };
+
+        var renameButton = new CircularIconButton(CircularIconKind.Edit) { Margin = new Padding(0) };
+        renameButton.ApplyTheme(_palette);
+        _toolTip.SetToolTip(renameButton, Localization.Get("renameTooltip"));
+        renameButton.Click += (_, _) => RenameMapping(devicePath);
+
+        actionsPanel.Controls.Add(renameButton);
+
+        inner.Controls.Add(iconBox, 0, 0);
+        inner.SetRowSpan(iconBox, 2);
+        inner.Controls.Add(topLine, 1, 0);
+        inner.Controls.Add(layoutCombo, 1, 1);
+        inner.Controls.Add(actionsPanel, 2, 0);
+        inner.SetRowSpan(actionsPanel, 2);
+
+        card.Controls.Add(inner);
+
+        _rowControlsByPath[devicePath] = new ConfiguredRowControls(
+            card, inner, iconBox, topLine, nameLabel, statusBadge, layoutCombo, actionsPanel, renameButton);
+        return card;
+    }
+
+    private void UpdateRowActiveHighlights()
+    {
+        foreach (var (devicePath, controls) in _rowControlsByPath)
+        {
+            var isConnected = _devicesByPath.ContainsKey(devicePath);
+            var isTyping = isConnected && devicePath.Equals(_lastDetectedDevicePath, StringComparison.OrdinalIgnoreCase);
+
+            var cardBack = isTyping ? _palette.ActiveRowBack : _palette.CardBack;
+            var cardBorder = isTyping ? _palette.ActiveRowBorder : _palette.CardBorder;
+
+            controls.Card.FillColor = cardBack;
+            controls.Card.BorderColor = cardBorder;
+            controls.Card.BackColor = cardBack;
+            controls.InnerTable.BackColor = cardBack;
+            controls.IconBox.BackColor = cardBack;
+            controls.TopLine.BackColor = cardBack;
+            controls.ActionsPanel.BackColor = cardBack;
+
+            if (isTyping)
+            {
+                controls.StatusBadge.UpdateBadge(Localization.Get("typingNow"), BadgeTone.Typing, _palette);
+            }
+            else if (isConnected)
+            {
+                controls.StatusBadge.UpdateBadge(Localization.Get("connected"), BadgeTone.Connected, _palette);
+            }
+            else
+            {
+                controls.StatusBadge.UpdateBadge(Localization.Get("disconnected"), BadgeTone.Disconnected, _palette);
+            }
+
+            controls.Card.Invalidate(true);
+        }
+    }
+
+    private void RenameMapping(string devicePath)
+    {
+        if (!_config.Mappings.TryGetValue(devicePath, out var mapping))
+        {
+            return;
+        }
+
+        var connected = _devicesByPath.GetValueOrDefault(devicePath);
+        var currentText = mapping.CustomName ?? connected?.DisplayName ?? mapping.LastKnownName ?? "";
+        var updatedName = ShowRenameDialog(currentText);
+        if (updatedName is null)
+        {
+            return;
+        }
+
+        var trimmed = updatedName.Trim();
+        mapping.CustomName = string.IsNullOrEmpty(trimmed) ? null : trimmed;
+        ConfigStore.Save(_config);
+        RebuildConfiguredList();
+    }
+
+    private string? ShowRenameDialog(string initialValue)
+    {
+        using var dialog = new Form
+        {
+            Text = Localization.Get("renamePromptTitle"),
+            Width = 430,
+            Height = 180,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterParent,
+            Font = Font,
+            BackColor = _palette.WindowBack,
+            ForeColor = _palette.TextPrimary
+        };
+        dialog.HandleCreated += (_, _) =>
+            NativeMethods.ApplyWindowTitleBarTheme(dialog.Handle, _palette.IsDark, _palette.TitleBarBack, _palette.TitleBarText);
+
+        var label = new Label
+        {
+            Text = Localization.Get("renamePromptMessage"),
+            Left = 18,
+            Top = 14,
+            Width = 378,
+            Height = 36,
+            ForeColor = _palette.TextSecondary,
+            BackColor = _palette.WindowBack
+        };
+        var textBox = new TextBox
+        {
+            Text = initialValue,
+            Left = 18,
+            Top = 56,
+            Width = 378,
+            BackColor = _palette.InputBack,
+            ForeColor = _palette.TextPrimary,
+            BorderStyle = BorderStyle.FixedSingle
+        };
+
+        var okButton = new FluentActionButton
+        {
+            Left = 216,
+            Top = 96,
+            Font = Font
+        };
+        okButton.Configure(Localization.Get("ok"), showPauseIcon: false, _palette, showIcon: false);
+        okButton.Click += (_, _) =>
+        {
+            dialog.DialogResult = DialogResult.OK;
+            dialog.Close();
+        };
+
+        var cancelButton = new FluentActionButton
+        {
+            Left = 310,
+            Top = 96,
+            Font = Font
+        };
+        cancelButton.Configure(Localization.Get("cancel"), showPauseIcon: false, _palette, showIcon: false);
+        cancelButton.Click += (_, _) =>
+        {
+            dialog.DialogResult = DialogResult.Cancel;
+            dialog.Close();
+        };
+
+        dialog.KeyPreview = true;
+        dialog.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                dialog.DialogResult = DialogResult.OK;
+                dialog.Close();
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                dialog.DialogResult = DialogResult.Cancel;
+                dialog.Close();
+            }
+        };
+
+        dialog.Controls.AddRange(new Control[] { label, textBox, okButton, cancelButton });
+        return dialog.ShowDialog(this) == DialogResult.OK ? textBox.Text : null;
+    }
+
+    private string ResolveMappingDisplayName(string devicePath, DeviceMapping mapping, KeyboardDevice? connectedDevice)
+    {
+        if (!string.IsNullOrWhiteSpace(mapping.CustomName))
+        {
+            return mapping.CustomName;
+        }
+
+        if (connectedDevice is not null)
+        {
+            return connectedDevice.DisplayName;
+        }
+
+        if (!string.IsNullOrWhiteSpace(mapping.LastKnownName))
+        {
+            return mapping.LastKnownName;
+        }
+
+        return NativeMethods.FormatFallbackDeviceName(devicePath);
     }
 
     private KeyboardLayoutInfo? FindLayout(string id)
     {
         return _layouts.FirstOrDefault(layout => layout.Id.Equals(id, StringComparison.OrdinalIgnoreCase) ||
-                                                  layout.ActiveHklId.Equals(id, StringComparison.OrdinalIgnoreCase));
+                                                 layout.ActiveHklId.Equals(id, StringComparison.OrdinalIgnoreCase));
     }
-
-    private string GetAssignmentSummary(KeyboardDevice device)
-    {
-        var layout = FindMappedLayout(device);
-        if (layout is null)
-        {
-            return Localization.Get("unassigned");
-        }
-
-        return layout.DisplayName;
-    }
-
-    private string GetAssignmentStatus(KeyboardDevice device)
-    {
-        var layout = FindMappedLayout(device);
-        if (layout is null)
-        {
-            return Localization.Get("noAssignment");
-        }
-
-        return Localization.Format("mappingStatus", layout.DisplayName);
-    }
-
-    private void UpdateLayoutPreview()
-    {
-        if (!_loadingSelection && SelectedLayout is { } layout)
-        {
-            _statusLabel.Text = Localization.Format("layoutSelected", layout.DisplayName);
-        }
-
-        UpdateMappingActionAvailability();
-    }
-
-    private void UpdateMappingActionAvailability()
-    {
-        var keyboard = SelectedKeyboard;
-        var hasMapping = keyboard is not null && _config.Mappings.ContainsKey(keyboard.DevicePath);
-        var hasCompleteSelection = keyboard is not null && SelectedLayout is not null;
-        _saveMappingButton.Enabled = hasCompleteSelection && !hasMapping;
-        _updateMappingButton.Enabled = hasCompleteSelection && hasMapping;
-        _deleteMappingButton.Enabled = hasMapping;
-    }
-
-    private KeyboardDevice? SelectedKeyboard => _keyboardList.SelectedItems.Count == 1
-        ? _keyboardList.SelectedItems[0].Tag as KeyboardDevice
-        : null;
-
-    private KeyboardLayoutInfo? SelectedLayout => _layoutList.SelectedItems.Count == 1
-        ? _layoutList.SelectedItems[0].Tag as KeyboardLayoutInfo
-        : null;
 
     private NotifyIcon CreateNotifyIcon()
     {
-        var menu = new ContextMenuStrip();
         _trayPlayItem.Click += (_, _) => SetMonitoringEnabled(true);
         _trayPauseItem.Click += (_, _) => SetMonitoringEnabled(false);
+        _trayThemeSystemItem.Click += (_, _) => SetThemeMode(ThemeMode.System);
+        _trayThemeLightItem.Click += (_, _) => SetThemeMode(ThemeMode.Light);
+        _trayThemeDarkItem.Click += (_, _) => SetThemeMode(ThemeMode.Dark);
+        _trayThemeMenu.DropDownItems.AddRange(new ToolStripItem[]
+        {
+            _trayThemeSystemItem,
+            _trayThemeLightItem,
+            _trayThemeDarkItem
+        });
+
         _trayStartupItem.Click += (_, _) => SetStartWithWindows(!_trayStartupItem.Checked);
         _trayStartMinimizedItem.Click += (_, _) => SetStartMinimized(!_trayStartMinimizedItem.Checked);
-        menu.Items.Add(_trayPlayItem);
-        menu.Items.Add(_trayPauseItem);
-        menu.Items.Add(_trayStartupItem);
-        menu.Items.Add(_trayStartMinimizedItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(Localization.Get("show"), null, (_, _) => { Show(); WindowState = FormWindowState.Normal; Activate(); });
-        menu.Items.Add(Localization.Get("exit"), null, (_, _) => { _exitRequested = true; Application.Exit(); });
+
+        _trayMenu.Items.Add(_trayPlayItem);
+        _trayMenu.Items.Add(_trayPauseItem);
+        _trayMenu.Items.Add(_trayThemeMenu);
+        _trayMenu.Items.Add(_trayStartupItem);
+        _trayMenu.Items.Add(_trayStartMinimizedItem);
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add(Localization.Get("show"), null, (_, _) => ShowWindowFromTray());
+        _trayMenu.Items.Add(Localization.Get("exit"), null, (_, _) => { _exitRequested = true; Application.Exit(); });
 
         var icon = new NotifyIcon
         {
             Icon = _applicationIcon,
             Text = "Keyboard Layout Switcher",
             Visible = true,
-            ContextMenuStrip = menu
+            ContextMenuStrip = _trayMenu
         };
-        icon.DoubleClick += (_, _) => { Show(); WindowState = FormWindowState.Normal; Activate(); };
+        icon.DoubleClick += (_, _) => ShowWindowFromTray();
         return icon;
+    }
+
+    private void ShowWindowFromTray()
+    {
+        if (!Visible)
+        {
+            Show();
+        }
+
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
+        Activate();
     }
 
     private void SetStartMinimized(bool enabled)
@@ -578,7 +1217,7 @@ internal sealed class MainForm : Form
 
         _config.StartMinimized = enabled;
         ConfigStore.Save(_config);
-        _startMinimizedCheck.Checked = enabled;
+        _startMinimizedSwitch.Checked = enabled;
         _trayStartMinimizedItem.Checked = enabled;
     }
 
@@ -587,23 +1226,21 @@ internal sealed class MainForm : Form
         try
         {
             StartupManager.SetEnabled(enabled, Application.ExecutablePath);
-            _startWithWindowsCheck.Checked = enabled;
+            _startWithWindowsSwitch.Checked = enabled;
             _trayStartupItem.Checked = enabled;
-            Log(Localization.Format("startupChanged", enabled ? Localization.Get("enabled") : Localization.Get("disabled")));
         }
         catch (Exception exception)
         {
-            _startWithWindowsCheck.CheckedChanged -= StartWithWindowsCheckChanged;
-            _startWithWindowsCheck.Checked = !enabled;
-            _startWithWindowsCheck.CheckedChanged += StartWithWindowsCheckChanged;
-            Log(Localization.Format("startupChangeError", exception.Message));
+            _startWithWindowsSwitch.CheckedChanged -= StartWithWindowsSwitchChanged;
+            _startWithWindowsSwitch.Checked = !enabled;
+            _startWithWindowsSwitch.CheckedChanged += StartWithWindowsSwitchChanged;
             MessageBox.Show(this, exception.Message, Localization.Get("startupChangeErrorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
-    private void StartWithWindowsCheckChanged(object? sender, EventArgs e)
+    private void StartWithWindowsSwitchChanged(object? sender, EventArgs e)
     {
-        SetStartWithWindows(_startWithWindowsCheck.Checked);
+        SetStartWithWindows(_startWithWindowsSwitch.Checked);
     }
 
     private void SetMonitoringEnabled(bool enabled)
@@ -616,16 +1253,20 @@ internal sealed class MainForm : Form
         _config.IsMonitoringEnabled = enabled;
         ConfigStore.Save(_config);
         RefreshMonitoringUi();
-        Log(Localization.Format("globalSwitchingChanged", enabled ? Localization.Get("enabled") : Localization.Get("disabled")));
     }
 
     private void RefreshMonitoringUi()
     {
         var enabled = _config.IsMonitoringEnabled;
-        _monitoringStatusLabel.Text = enabled ? Localization.Get("active") : Localization.Get("paused");
-        _monitoringStatusLabel.ForeColor = enabled ? Color.ForestGreen : Color.DarkOrange;
-        _playButton.Enabled = !enabled;
-        _pauseButton.Enabled = enabled;
+        _monitoringStatusBadge.UpdateState(
+            enabled,
+            enabled ? Localization.Get("active") : Localization.Get("paused"),
+            _palette);
+        _toggleMonitoringButton.Configure(
+            enabled ? Localization.Get("pause") : Localization.Get("activate"),
+            showPauseIcon: enabled,
+            _palette);
+
         _trayPlayItem.Enabled = !enabled;
         _trayPauseItem.Enabled = enabled;
         _trayPlayItem.Checked = enabled;
@@ -642,11 +1283,35 @@ internal sealed class MainForm : Form
             : SystemIcons.Application;
     }
 
-    private void Log(string message)
+    private sealed class ListWheelMessageFilter(MainForm owner, FluentScrollPanel scrollPanel) : IMessageFilter
     {
-        if (!IsDisposed)
+        private const int WM_MOUSEWHEEL = 0x020A;
+
+        public bool PreFilterMessage(ref Message m)
         {
-            _logTextBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
+            if (m.Msg != WM_MOUSEWHEEL || !owner.Visible || !scrollPanel.Visible)
+            {
+                return false;
+            }
+
+            // Do not hijack mouse wheel while a layout dropdown popup is open.
+            if (owner._pendingLayoutCombo.DroppedDown ||
+                owner._rowControlsByPath.Values.Any(row => row.LayoutCombo.DroppedDown))
+            {
+                return false;
+            }
+
+            var screenPoint = Cursor.Position;
+            var clientPoint = scrollPanel.PointToClient(screenPoint);
+            if (!scrollPanel.ClientRectangle.Contains(clientPoint))
+            {
+                return false;
+            }
+
+            var delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            var step = (int)Math.Ceiling(48f * (scrollPanel.DeviceDpi / 96f));
+            scrollPanel.ScrollBy(delta > 0 ? -step : step);
+            return true;
         }
     }
 }

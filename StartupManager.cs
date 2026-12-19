@@ -18,7 +18,7 @@ internal static class StartupManager
     public static void SetEnabled(bool enabled, string executablePath)
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true)
-            ?? throw new InvalidOperationException("No se pudo abrir la configuración de inicio de Windows.");
+            ?? throw new InvalidOperationException(Localization.Get("startupRegistryError"));
 
         if (enabled)
         {

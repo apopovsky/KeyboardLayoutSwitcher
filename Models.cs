@@ -3,16 +3,33 @@ using System.Text.Json.Serialization;
 
 namespace KeyboardLayoutSwitcher;
 
+internal enum ThemeMode
+{
+    System,
+    Light,
+    Dark
+}
+
+internal enum KeyboardKind
+{
+    External,
+    Internal,
+    Bluetooth
+}
+
 internal sealed class AppConfig
 {
     public bool IsMonitoringEnabled { get; set; } = true;
     public bool StartMinimized { get; set; }
+    public ThemeMode Theme { get; set; } = ThemeMode.System;
     public Dictionary<string, DeviceMapping> Mappings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 internal sealed class DeviceMapping
 {
     public string LayoutId { get; set; } = "";
+    public string? CustomName { get; set; }
+    public string? LastKnownName { get; set; }
 }
 
 internal sealed class KeyboardDevice
@@ -21,6 +38,7 @@ internal sealed class KeyboardDevice
     public string DevicePath { get; init; } = "";
     public string DisplayName { get; init; } = "";
     public string Detail { get; init; } = "";
+    public KeyboardKind Kind { get; init; }
 
     public override string ToString() => DisplayName;
 }
@@ -42,6 +60,7 @@ internal static class ConfigStore
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Converters = { new JsonStringEnumConverter() }
     };
 
@@ -57,7 +76,14 @@ internal static class ConfigStore
             if (File.Exists(ConfigPath))
             {
                 var json = File.ReadAllText(ConfigPath);
-                return JsonSerializer.Deserialize<AppConfig>(json, Options) ?? new AppConfig();
+                var loaded = JsonSerializer.Deserialize<AppConfig>(json, Options);
+                if (loaded is not null)
+                {
+                    loaded.Mappings = new Dictionary<string, DeviceMapping>(
+                        loaded.Mappings ?? new Dictionary<string, DeviceMapping>(),
+                        StringComparer.OrdinalIgnoreCase);
+                    return loaded;
+                }
             }
         }
         catch

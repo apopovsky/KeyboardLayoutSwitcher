@@ -4,9 +4,18 @@ namespace KeyboardLayoutSwitcher;
 
 internal static class Program
 {
+    private const string SingleInstanceMutexName = @"Local\KeyboardLayoutSwitcher_SingleInstance";
+
     [STAThread]
     private static void Main()
     {
+        using var mutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
+        if (!createdNew)
+        {
+            NativeMethods.NotifyExistingInstance();
+            return;
+        }
+
         ApplicationConfiguration.Initialize();
         Application.ThreadException += (_, args) => ReportUnhandledException(args.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
